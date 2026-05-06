@@ -1,9 +1,18 @@
 package dev.richpsharp.bitelog
 
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,16 +47,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import dev.richpsharp.bitelog.ui.theme.BiteLogTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -269,6 +284,10 @@ private fun ReviewScreen(modifier: Modifier = Modifier) {
         }
 
         item {
+            PhotoAnalysisPrototype()
+        }
+
+        item {
             FakeFoodPhoto()
         }
 
@@ -332,6 +351,157 @@ private fun ReviewScreen(modifier: Modifier = Modifier) {
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text("Save confirmed items")
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoAnalysisPrototype(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    var apiKey by remember { mutableStateOf("") }
+    var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedImage by remember { mutableStateOf<ImageBitmap?>(null) }
+    var analysisResult by remember { mutableStateOf<String?>(null) }
+    var analysisError by remember { mutableStateOf<String?>(null) }
+    var isAnalyzing by remember { mutableStateOf(false) }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        selectedImageUri = uri
+        analysisResult = null
+        analysisError = null
+        selectedImage = uri?.let {
+            try {
+                loadImageBitmap(context = context, imageUri = it)
+            } catch (exception: Exception) {
+                analysisError = "Could not preview selected image: ${exception.message}"
+                null
+            }
+        }
+    }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "OpenAI photo analysis prototype",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Pick a food photo, send it to vision, and inspect the JSON result.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            OutlinedTextField(
+                value = apiKey,
+                onValueChange = { apiKey = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("OpenAI API key") },
+                placeholder = { Text("sk-...") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+            )
+
+            selectedImage?.let { imageBitmap ->
+                Image(
+                    bitmap = imageBitmap,
+                    contentDescription = "Selected food photo",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp)
+                        .clip(RoundedCornerShape(8.dp)),
+                    contentScale = ContentScale.Crop,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = {
+                        photoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Pick photo")
+                }
+
+                Button(
+                    onClick = {
+                        val imageUri = selectedImageUri
+                        if (imageUri == null) {
+                            analysisError = "Pick a food photo first."
+                            return@Button
+                        }
+                        if (apiKey.isBlank()) {
+                            analysisError = "Enter an OpenAI API key first."
+                            return@Button
+                        }
+
+                        isAnalyzing = true
+                        analysisResult = null
+                        analysisError = null
+                        coroutineScope.launch {
+                            try {
+                                analysisResult = OpenAiFoodAnalyzer.analyzeFoodPhoto(
+                                    contentResolver = context.contentResolver,
+                                    imageUri = imageUri,
+                                    apiKey = apiKey.trim(),
+                                )
+                            } catch (exception: Exception) {
+                                analysisError = exception.message ?: "Food photo analysis failed."
+                            } finally {
+                                isAnalyzing = false
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    enabled = !isAnalyzing,
+                ) {
+                    Text(if (isAnalyzing) "Analyzing" else "Analyze")
+                }
+            }
+
+            analysisError?.let { errorText ->
+                Text(
+                    text = errorText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            analysisResult?.let { resultText ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                ) {
+                    Text(
+                        text = resultText,
+                        modifier = Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         }
     }
@@ -475,6 +645,19 @@ private fun FakeFoodPhoto(modifier: Modifier = Modifier) {
             )
         }
     }
+}
+
+private fun loadImageBitmap(context: Context, imageUri: Uri): ImageBitmap {
+    val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val source = ImageDecoder.createSource(context.contentResolver, imageUri)
+        ImageDecoder.decodeBitmap(source)
+    } else {
+        context.contentResolver.openInputStream(imageUri)?.use { inputStream ->
+            BitmapFactory.decodeStream(inputStream)
+        } ?: error("Could not decode selected image.")
+    }
+
+    return bitmap.asImageBitmap()
 }
 
 @Preview(showBackground = true)
